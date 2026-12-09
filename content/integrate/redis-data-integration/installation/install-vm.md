@@ -318,11 +318,25 @@ sites also needs the [DR prerequisites](/content/integrate/redis-data-integratio
 
 ### Set the store on a VM
 
-Run `redis-di configure-rdi` locally on the VM, with permission to administer its K3s
-installation. Use the same privileged account and administration context as the installer.
-The command changes that VM's installation through K3s; a `redis-di` API context does not
-select the VM it changes. The examples use namespace `rdi`. For another namespace, add
-`--rdi-namespace "<rdi-namespace>"` to `configure-rdi` and replace `rdi` in the `kubectl` commands.
+Run `redis-di configure-rdi` on the intended VM, using the same privileged account and
+administration context as the installer. It administers the cluster selected by
+`KUBECONFIG`, independently of the `redis-di` API context.
+
+On each VM, select its K3s configuration and RDI namespace. Change these values if you
+installed K3s or RDI in another location or namespace:
+
+```bash
+RDI_VM_KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+RDI_VM_NAMESPACE=rdi
+sudo k3s kubectl --kubeconfig "$RDI_VM_KUBECONFIG" get nodes -o wide
+sudo k3s kubectl --kubeconfig "$RDI_VM_KUBECONFIG" \
+  --namespace "$RDI_VM_NAMESPACE" get deployment/rdi-operator
+```
+
+Confirm that the node is the intended VM and the operator is in the intended namespace.
+The commands in this section explicitly use the same kubeconfig and namespace for changes
+and checks. Their `env -u` options remove database connection environment variables, so a
+lease-only change does not also change the RDI database connection.
 
 For an existing HA pair, use [Change the store of an HA pair](#change-the-store-of-an-ha-pair)
 instead of changing one VM independently.
@@ -330,7 +344,10 @@ instead of changing one VM independently.
 To use GCS with a service account key file in JavaScript Object Notation (JSON) format:
 
 ```bash
-sudo redis-di configure-rdi --lease-type gcs \
+sudo env -u RDI_REDIS_HOST -u RDI_REDIS_PORT \
+  -u RDI_REDIS_USERNAME -u RDI_REDIS_PASSWORD \
+  KUBECONFIG="$RDI_VM_KUBECONFIG" \
+  redis-di configure-rdi --rdi-namespace "$RDI_VM_NAMESPACE" --lease-type gcs \
   --gcs-lease-bucket "<lease-bucket>" \
   --gcs-lease-object "<lease-object>" \
   --lease-credentials "<absolute-path-to-service-account-key.json>"
@@ -340,7 +357,10 @@ To use DynamoDB with an Amazon Web Services (AWS) shared credentials file contai
 `[default]` profile:
 
 ```bash
-sudo redis-di configure-rdi --lease-type dynamodb \
+sudo env -u RDI_REDIS_HOST -u RDI_REDIS_PORT \
+  -u RDI_REDIS_USERNAME -u RDI_REDIS_PASSWORD \
+  KUBECONFIG="$RDI_VM_KUBECONFIG" \
+  redis-di configure-rdi --rdi-namespace "$RDI_VM_NAMESPACE" --lease-type dynamodb \
   --dynamodb-lease-region "<table-replica-region>" \
   --dynamodb-lease-table "<lease-table>" \
   --dynamodb-lease-key "<lease-item-key>" \
@@ -352,8 +372,8 @@ object or item key for each independent HA pair or DR setup.
 
 RDI copies the supplied file into a Kubernetes Secret and mounts it in the operator. Keep
 the source file readable only by the installation administrator. Changing the source file
-later does not update the mounted credentials; run `configure-rdi --lease-credentials`
-with the new file to update them.
+later does not update the mounted credentials. Repeat the configuration with the new file,
+using the same explicit kubeconfig and namespace.
 
 You can omit `--lease-credentials` when the operator can obtain credentials from its cloud
 provider's default credential chain. The identity must be available inside the operator pod;
@@ -362,7 +382,10 @@ logging in to a cloud CLI in your shell does not supply it to the operator.
 To use the RDI database again:
 
 ```bash
-sudo redis-di configure-rdi --lease-type redsync
+sudo env -u RDI_REDIS_HOST -u RDI_REDIS_PORT \
+  -u RDI_REDIS_USERNAME -u RDI_REDIS_PASSWORD \
+  KUBECONFIG="$RDI_VM_KUBECONFIG" \
+  redis-di configure-rdi --rdi-namespace "$RDI_VM_NAMESPACE" --lease-type redsync
 ```
 
 > [!WARNING]
@@ -371,13 +394,53 @@ sudo redis-di configure-rdi --lease-type redsync
 > passing `--lease-type` removes the stored lease credentials. Without `--lease-type`, only
 > the supplied settings change.
 
-A store-only change leaves the RDI database connection unchanged. Do not pass database
-connection options such as `--rdi-host` or `--rdi-port` for this change. Also unset
-`RDI_REDIS_HOST`, `RDI_REDIS_PORT`, `RDI_REDIS_USERNAME`, and `RDI_REDIS_PASSWORD` in the
-command's environment, because these variables also count as connection options.
+Do not add database connection options such as `--rdi-host` or `--rdi-port` to these
+commands. The installer-created administration context supplies their defaults.
 
 These VM commands select one lease store. They do not configure a hierarchical lease or
-expose Cosmos DB lease settings.
+expose Cosmos DB lease settings. After changing a single VM, [verify the store change](#verify-a-store-change).
+For an HA pair, use the complete procedure in [Change the store of an HA pair](#change-the-store-of-an-ha-pair).
+
+### Verify a store change
+
+Use the kubeconfig and namespace selected in [Set the store on a VM](#set-the-store-on-a-vm).
+A successful configuration write does not prove that the operator can access the lease store.
+
+1. Restart the operator so that it loads the new settings and mounted credentials:
+
+   ```bash
+   sudo k3s kubectl --kubeconfig "$RDI_VM_KUBECONFIG" \
+     --namespace "$RDI_VM_NAMESPACE" rollout restart deployment/rdi-operator
+   ```
+
+1. Wait for the operator rollout:
+
+   ```bash
+   sudo k3s kubectl --kubeconfig "$RDI_VM_KUBECONFIG" \
+     --namespace "$RDI_VM_NAMESPACE" rollout status deployment/rdi-operator --timeout=5m
+   ```
+
+1. Check the stored settings and operator logs for store or credential errors:
+
+   ```bash
+   sudo k3s kubectl --kubeconfig "$RDI_VM_KUBECONFIG" \
+     --namespace "$RDI_VM_NAMESPACE" get configmap rdi-leader-election -o yaml
+   sudo k3s kubectl --kubeconfig "$RDI_VM_KUBECONFIG" \
+     --namespace "$RDI_VM_NAMESPACE" logs deployment/rdi-operator --tail=100
+   ```
+
+1. Check leadership and each pipeline through an [API context](/content/integrate/redis-data-integration/reference/cli/_index.md#contexts)
+   pointing directly to this VM. Use its API authentication, Transport Layer Security (TLS)
+   settings, and installation HTTPS port, `443` by default, rather than the RDI database port.
+
+   ```bash
+   redis-di --context "<vm-api-context>" info
+   redis-di --context "<vm-api-context>" describe "<pipeline>"
+   ```
+
+   A single active VM should report `leader` and healthy pipelines. During an HA store change,
+   both VMs must remain in standby and report `follower` until you reach the resume steps in
+   [Change the store of an HA pair](#change-the-store-of-an-ha-pair).
 
 ### Change the store of an HA pair
 
@@ -388,10 +451,9 @@ Setting `standby_mode` to `true` prevents an instance from competing for leaders
 
 Create `redis-di` [API contexts](/content/integrate/redis-data-integration/reference/cli/_index.md#contexts)
 for the two VMs, named `vm-a` and `vm-b`. Each context must point directly to that VM's API,
-with its authentication and Transport Layer Security (TLS) settings. Use the HTTPS port
-chosen during installation, `443` by default, rather than the RDI database port. The
-`--context` commands in this procedure can run from an administration workstation.
-Run `configure-rdi` and `k3s kubectl` locally on the VM they change.
+with its API authentication and TLS settings. The `--context` commands in this procedure
+can run from an administration workstation. Run `configure-rdi` and `k3s kubectl` on the
+intended VM with its explicit kubeconfig and namespace, as in [Set the store on a VM](#set-the-store-on-a-vm).
 
 1. Record each VM's current store, complete lease settings, credentials source, and
    `standby_mode`. Keep the old lease resources and credentials available for rollback.
@@ -406,7 +468,8 @@ Run `configure-rdi` and `k3s kubectl` locally on the VM they change.
    On each VM, record the stored lease settings:
 
    ```bash
-   sudo k3s kubectl --namespace rdi get configmap rdi-leader-election -o yaml
+   sudo k3s kubectl --kubeconfig "$RDI_VM_KUBECONFIG" \
+     --namespace "$RDI_VM_NAMESPACE" get configmap rdi-leader-election -o yaml
    ```
 
    Continue only if one VM reports `Leader Election Mode: leader` and the other reports
@@ -433,21 +496,10 @@ Run `configure-rdi` and `k3s kubectl` locally on the VM they change.
    first. Use the same logical bucket/object or table/item key on both. Keep each VM's
    existing RDI database connection and instance identity unchanged.
 
-1. Restart the operator on each VM so that it loads the new settings and mounted credentials:
-
-   ```bash
-   sudo k3s kubectl --namespace rdi rollout restart deployment/rdi-operator
-   ```
-
-1. Wait for the operator rollout on each VM:
-
-   ```bash
-   sudo k3s kubectl --namespace rdi rollout status deployment/rdi-operator --timeout=5m
-   ```
-
-   Check the operator logs for store or credential errors. Confirm that both VMs have the
-   intended store and lease identifier before you resume either one. If either configuration
-   or rollout fails, leave both in standby and follow [Recover an incomplete change](#recover-an-incomplete-change).
+1. Complete [Verify a store change](#verify-a-store-change) on each VM, keeping both in
+   standby. Confirm that both use the intended store and lease identifier before you resume
+   either one. If either configuration or rollout fails, leave both in standby and follow
+   [Recover an incomplete change](#recover-an-incomplete-change).
 
 1. Restore `vm-a`'s recorded `standby_mode`. If it was `<none>`, delete the temporary setting:
 

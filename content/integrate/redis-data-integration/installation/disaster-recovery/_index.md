@@ -18,10 +18,10 @@ weight: 110
 <!-- TODO(human-friendly, since 2026-11-12): AI-readable; needs a human readability review. -->
 
 Redis Data Integration (RDI) can run across two or more sites so that another site takes over
-when the active site fails. Each site runs its own RDI installation, an *instance*, in a
-separate Kubernetes cluster. The instances use an external lease to elect one of them, the
-*leader*, to run the pipelines. The other instances are *followers* and wait to take over.
-The examples in this guide use two sites, A and B.
+when the active site fails. Each site runs its own RDI installation, an *instance*. The
+instances use an external lease to elect one of them, the *leader*, to run the pipelines.
+The other instances are *followers* and wait to take over. The Helm examples in this guide
+use two sites, A and B, with one instance in a separate Kubernetes cluster at each site.
 
 RDI keeps its state, such as pipeline configurations and saved source positions, in the RDI
 database. In a disaster recovery (DR) setup, the RDI database is an Active-Active database with
