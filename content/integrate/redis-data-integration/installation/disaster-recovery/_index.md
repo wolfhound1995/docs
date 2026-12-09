@@ -30,12 +30,14 @@ connects to the database instance at its own site.
 
 For [Kubernetes installations](/content/integrate/redis-data-integration/installation/install-k8s.md),
 RDI supports leases in Google Cloud Storage (GCS), since RDI 1.15.0, and in Amazon DynamoDB,
-since RDI 2.2.0. DR requires a Kubernetes installation and one of these lease stores.
+since RDI 2.2.0. From RDI 2.4.0, VM installations can also use these stores. See
+[Configure the leader-election store on VMs](/content/integrate/redis-data-integration/installation/install-vm.md#configure-the-leader-election-store).
+The deployment examples in this guide use Kubernetes and Helm.
 
 DR differs from the
 [high availability (HA) pair](/content/integrate/redis-data-integration/installation/install-vm.md#installing-with-high-availability)
-for the VM installations, where two instances share one RDI database and use it for leader
-election. Use an HA pair to survive the failure of one RDI instance, and DR to survive the
+for VM installations, where two instances share one RDI database and use it for leader
+election by default. Use an HA pair to survive the failure of one RDI instance, and DR to survive the
 loss of a site.
 
 ## Understand the topology
