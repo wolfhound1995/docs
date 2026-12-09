@@ -305,8 +305,10 @@ For an HA pair, both VMs must use the same logical lease:
 - **GCS**: both use the same bucket and object name. Follow
   [Create the bucket](/content/integrate/redis-data-integration/installation/disaster-recovery/gcs.md#create-the-bucket)
   and [Grant the operator access](/content/integrate/redis-data-integration/installation/disaster-recovery/gcs.md#grant-the-operator-access).
-- **DynamoDB**: both use the same table and lease item key. If they use different regions,
-  select replicas of the same multi-Region strongly consistent (MRSC) global table. Follow
+- **DynamoDB**: both use the same table and lease item key. A single-region table supports
+  local HA. Regional disaster recovery (DR) requires a multi-Region strongly consistent
+  (MRSC) global table. RDI rejects multi-Region eventually consistent (MREC) global tables,
+  even if both VMs use the same replica. Follow
   [Create the DynamoDB table](/content/integrate/redis-data-integration/installation/disaster-recovery/dynamodb.md#create-the-table).
 
 Use those provider guides to prepare resources and permissions, then use the VM commands
