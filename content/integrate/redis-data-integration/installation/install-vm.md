@@ -206,9 +206,9 @@ The RDI installer collects all necessary configuration details and alerts you to
 offering options to abort, apply fixes, or provide additional information. 
 Once complete, it guides you through creating secrets and setting up your pipeline.
 
-In RDI 2.4.0, the installer also asks where to store the leader-election lease. Use the same
-store and lease identifier on both VMs. Prepare an external store before installation, as
-described in [Configure the leader-election store](#configure-the-leader-election-store).
+In RDI 2.4.0, the installer asks where to store the leader-election lease. For two VMs
+at one site, keep the default RDI database lease. For disaster recovery across regions,
+[prepare the external lease store](#configure-the-leader-election-store) before installation.
 
 > [!NOTE]
 > It is strongly recommended to specify a hostname rather than an IP address for
@@ -270,10 +270,9 @@ After the installation is complete, you must set the source and target database 
 on both VMs as described in [Deploy a pipeline](/content/integrate/redis-data-integration/data-pipelines/deploy.md). If you use `redis-di` to deploy your configuration, you only need to do this on one of the VMs, not both.
 
 In a High Availability setup, the RDI pipeline is only active on the primary instance (VM).
-The two RDI instances use the RDI database for leader election by default. From RDI 2.4.0,
-you can [choose an external lease store](#configure-the-leader-election-store). If the leader
-cannot renew the lease, it stops leading. The follower can take over after the lease expires,
-and the pipelines run on that VM.
+Use the shared RDI database for leader election. If the leader cannot renew the lease,
+it stops leading. The follower can take over after the lease expires, and the pipelines
+run on that VM.
 
 The secondary instance keeps the pipeline and its configuration, and reports it with the
 `standby` status, but runs none of its collectors or its stream processor, and it does not
@@ -294,27 +293,25 @@ how to do this.
 
 ## Configure the leader-election store
 
-From RDI 2.4.0, VM installations can store their leader-election lease in the RDI database
-(`redsync`), Google Cloud Storage (GCS, `gcs`), or Amazon DynamoDB (`dynamodb`). The installer
-prompts for the store and its settings. An upgrade keeps the existing store; it does not
-move the lease to an external store.
+For local HA, use the default lease (`redsync`) in the RDI database that both VMs share.
+An upgrade keeps the existing lease store.
 
-For an HA pair, both VMs must use the same logical lease:
+From RDI 2.4.0, VM installations can use either of these lease stores for cross-region
+disaster recovery (DR):
 
-- **RDI database**: both VMs connect to the same RDI database. This is the default.
-- **GCS**: both use the same bucket and object name. Follow
+- **Google Cloud Storage (GCS, `gcs`)**. Use the same object name in one dual-region or
+  multi-region bucket. Follow
   [Create the bucket](/content/integrate/redis-data-integration/installation/disaster-recovery/gcs.md#create-the-bucket)
   and [Grant the operator access](/content/integrate/redis-data-integration/installation/disaster-recovery/gcs.md#grant-the-operator-access).
-- **DynamoDB**: both use the same table and lease item key. A single-region table supports
-  local HA. Regional disaster recovery (DR) requires a multi-Region strongly consistent
-  (MRSC) global table. RDI rejects multi-Region eventually consistent (MREC) global tables,
-  even if both VMs use the same replica. Follow
-  [Create the DynamoDB table](/content/integrate/redis-data-integration/installation/disaster-recovery/dynamodb.md#create-the-table).
+- **Amazon DynamoDB (`dynamodb`)**. Use different replica Regions of one global table with
+  multi-Region strong consistency (MRSC). Use the same lease item key on both VMs. RDI
+  rejects eventually consistent global tables. Follow
+  [Create the DynamoDB table](/content/integrate/redis-data-integration/installation/disaster-recovery/dynamodb.md#create-the-table)
+  and [Grant the operator access](/content/integrate/redis-data-integration/installation/disaster-recovery/dynamodb.md#grant-the-operator-access).
 
-Use those provider guides to prepare resources and permissions, then use the VM commands
-in this section instead of their Helm installation commands. Choosing an external store
-does not configure replication of the RDI database, source, or target. A deployment across
-sites also needs the [DR prerequisites](/content/integrate/redis-data-integration/installation/disaster-recovery/_index.md#prepare-both-sites).
+Use the VM commands in this section after you prepare the lease resource and grant access.
+Complete the [DR prerequisites](/content/integrate/redis-data-integration/installation/disaster-recovery/_index.md#prepare-both-sites)
+to prepare the RDI database, source, and target at both sites.
 
 ### Set the store on a VM
 
@@ -368,7 +365,7 @@ sudo env -u RDI_REDIS_HOST -u RDI_REDIS_PORT \
 ```
 
 The DynamoDB key defaults to `rdi-lease` if you omit `--dynamodb-lease-key`. Use a separate
-object or item key for each independent HA pair or DR setup.
+object or item key for each independent DR setup.
 
 RDI copies the supplied file into a Kubernetes Secret and mounts it in the operator. Keep
 the source file readable only by the installation administrator. Changing the source file
@@ -493,13 +490,19 @@ intended VM with its explicit kubeconfig and namespace, as in [Set the store on 
    `describe "<pipeline>"` against each context. Wait for in-flight work to stop before continuing.
 
 1. Run the chosen [store configuration command](#set-the-store-on-a-vm) on each VM, follower
-   first. Use the same logical bucket/object or table/item key on both. Keep each VM's
-   existing RDI database connection and instance identity unchanged.
+   first. Use the same lease on both VMs. Keep each VM's existing RDI database connection and
+   instance identity unchanged.
 
-1. Complete [Verify a store change](#verify-a-store-change) on each VM, keeping both in
-   standby. Confirm that both use the intended store and lease identifier before you resume
-   either one. If either configuration or rollout fails, leave both in standby and follow
-   [Recover an incomplete change](#recover-an-incomplete-change).
+1. Complete [Verify a store change](#verify-a-store-change) on both VMs while they are in
+   standby. Confirm that both use the same lease before you resume either one.
+
+   For DynamoDB, use `aws dynamodb describe-table` in each configured Region with the AWS
+   identity that the corresponding operator uses. Check the table's Amazon Resource Name
+   (ARN), replica Regions, and consistency mode to confirm that the tables are replicas in
+   different Regions of one MRSC global table. Check that both VMs use the same item key.
+
+   If either configuration or rollout fails, leave both VMs in standby and
+   [recover the incomplete change](#recover-an-incomplete-change).
 
 1. Restore `vm-a`'s recorded `standby_mode`. If it was `<none>`, delete the temporary setting:
 
@@ -513,9 +516,20 @@ intended VM with its explicit kubeconfig and namespace, as in [Set the store on 
    Keep `vm-b` in standby until this check succeeds. If the check fails, put `vm-a` back in
    standby and verify that its pipelines stop before correcting or rolling back the change.
 
-1. Restore `vm-b`'s recorded `standby_mode` in the same way. Leave it `true` if it was already
-   in standby before the change. For automatic HA, confirm that exactly one VM reports
-   `leader`, the other reports `follower`, and neither has `standby_mode: true`.
+1. Test the handover to `vm-b` before ending the maintenance window. For DR,
+   [prepare the destination source](/content/integrate/redis-data-integration/installation/disaster-recovery/_index.md#choose-a-failover-mode)
+   before enabling `vm-b`. Run `redis-di --context vm-b set-setting standby_mode false`
+   to let it take part in leader election, then
+   follow [Trigger a failover manually](/content/integrate/redis-data-integration/installation/ha-test.md#trigger-a-failover-manually)
+   through the data delivery check. Confirm that `vm-b` reports `leader` and that a new
+   source change reaches the target. Keep `vm-a` in standby until the next step.
+   If the test fails, put both VMs in standby and
+   [recover the incomplete change](#recover-an-incomplete-change).
+
+1. If the test switched source databases, prepare the original source for capture before
+   re-enabling `vm-a`. Restore both VMs' recorded `standby_mode` settings. Confirm that
+   exactly one VM reports `leader` and the other reports `follower`. For automatic failover,
+   verify that neither VM is in standby.
 
 ### Recover an incomplete change
 
